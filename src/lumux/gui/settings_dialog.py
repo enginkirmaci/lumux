@@ -9,6 +9,8 @@ from lumux.hue_bridge import HueBridge
 from lumux.app_context import AppContext
 from lumux.utils.rgb_xy_converter import xy_to_rgb, rgb_to_xy
 from lumux.gui.bridge_wizard import BridgeWizard
+from lumux.audio_analysis import INTENSITIES, PALETTES
+from lumux.audio_capture import list_monitor_sources
 
 
 class SettingsDialog(Adw.PreferencesDialog):
@@ -311,6 +313,105 @@ class SettingsDialog(Adw.PreferencesDialog):
         self.smoothing_row.set_digits(1)
         self.smoothing_row.set_value(self.settings.sync.smoothing_factor)
         color_group.add(self.smoothing_row)
+
+        # Audio page
+        audio_page = Adw.PreferencesPage()
+        audio_page.set_title("Audio")
+        audio_page.set_icon_name("audio-x-generic-symbolic")
+        self.add(audio_page)
+
+        audio_group = Adw.PreferencesGroup()
+        audio_group.set_title("Audio Sync")
+        audio_group.set_description(
+            "Make the lights react to the music playing on this computer"
+        )
+        audio_page.add(audio_group)
+
+        audio = self.settings.audio
+
+        self._audio_devices = [""] + [name for name, _ in list_monitor_sources()]
+        if audio.device and audio.device not in self._audio_devices:
+            self._audio_devices.append(audio.device)
+        self.audio_device_row = Adw.ComboRow()
+        self.audio_device_row.set_title("Audio Source")
+        self.audio_device_row.set_subtitle(
+            "Output to listen to. Auto picks the output that is playing."
+        )
+        self.audio_device_row.set_model(
+            Gtk.StringList.new(
+                [
+                    "Auto (active output)"
+                    if not d
+                    else d.removesuffix(".monitor").replace("alsa_output.", "")
+                    for d in self._audio_devices
+                ]
+            )
+        )
+        self.audio_device_row.set_selected(self._audio_devices.index(audio.device))
+        audio_group.add(self.audio_device_row)
+
+        self.audio_intensity_row = Adw.ComboRow()
+        self.audio_intensity_row.set_title("Intensity")
+        self.audio_intensity_row.set_subtitle(
+            "Calm: slow and soft. Medium: balanced. Aggressive: fast and punchy."
+        )
+        self.audio_intensity_row.set_model(
+            Gtk.StringList.new([i.capitalize() for i in INTENSITIES])
+        )
+        self.audio_intensity_row.set_selected(
+            INTENSITIES.index(audio.intensity) if audio.intensity in INTENSITIES else 1
+        )
+        audio_group.add(self.audio_intensity_row)
+
+        self.audio_sensitivity_row = Adw.SpinRow.new_with_range(0.2, 3.0, 0.1)
+        self.audio_sensitivity_row.set_title("Sensitivity")
+        self.audio_sensitivity_row.set_subtitle("How strongly the lights react")
+        self.audio_sensitivity_row.set_digits(1)
+        self.audio_sensitivity_row.set_value(audio.sensitivity)
+        audio_group.add(self.audio_sensitivity_row)
+
+        self.audio_palette_row = Adw.ComboRow()
+        self.audio_palette_row.set_title("Color Palette")
+        self.audio_palette_row.set_model(
+            Gtk.StringList.new([p.capitalize() for p in PALETTES])
+        )
+        self.audio_palette_row.set_selected(
+            PALETTES.index(audio.palette) if audio.palette in PALETTES else 0
+        )
+        audio_group.add(self.audio_palette_row)
+
+        self.audio_speed_row = Adw.SpinRow.new_with_range(0.0, 3.0, 0.1)
+        self.audio_speed_row.set_title("Color Speed")
+        self.audio_speed_row.set_subtitle("How fast colors drift and jump on beats")
+        self.audio_speed_row.set_digits(1)
+        self.audio_speed_row.set_value(audio.color_speed)
+        audio_group.add(self.audio_speed_row)
+
+        self.audio_smoothing_row = Adw.SpinRow.new_with_range(0.1, 1.0, 0.1)
+        self.audio_smoothing_row.set_title("Fade Out")
+        self.audio_smoothing_row.set_subtitle("Higher = lights fade out more slowly")
+        self.audio_smoothing_row.set_digits(1)
+        self.audio_smoothing_row.set_value(audio.smoothing)
+        audio_group.add(self.audio_smoothing_row)
+
+        self.audio_min_row = Adw.SpinRow.new_with_range(0.0, 0.5, 0.01)
+        self.audio_min_row.set_title("Minimum Brightness")
+        self.audio_min_row.set_subtitle("Glow level during silence")
+        self.audio_min_row.set_digits(2)
+        self.audio_min_row.set_value(audio.min_brightness)
+        audio_group.add(self.audio_min_row)
+
+        self.audio_max_row = Adw.SpinRow.new_with_range(0.1, 1.0, 0.05)
+        self.audio_max_row.set_title("Maximum Brightness")
+        self.audio_max_row.set_digits(2)
+        self.audio_max_row.set_value(audio.max_brightness)
+        audio_group.add(self.audio_max_row)
+
+        self.audio_fps_row = Adw.SpinRow.new_with_range(10, 60, 5)
+        self.audio_fps_row.set_title("Update Rate")
+        self.audio_fps_row.set_subtitle("Light updates per second")
+        self.audio_fps_row.set_value(audio.fps)
+        audio_group.add(self.audio_fps_row)
 
         # Reading Mode page
         reading_page = Adw.PreferencesPage()
@@ -659,5 +760,17 @@ class SettingsDialog(Adw.PreferencesDialog):
         self.settings.reading_mode.auto_activate_on_startup = bool(
             self.reading_auto_startup_row.get_active()
         )
+
+        # Audio sync settings
+        audio = self.settings.audio
+        audio.device = self._audio_devices[self.audio_device_row.get_selected()]
+        audio.intensity = INTENSITIES[self.audio_intensity_row.get_selected()]
+        audio.sensitivity = self.audio_sensitivity_row.get_value()
+        audio.palette = PALETTES[self.audio_palette_row.get_selected()]
+        audio.color_speed = self.audio_speed_row.get_value()
+        audio.smoothing = self.audio_smoothing_row.get_value()
+        audio.min_brightness = self.audio_min_row.get_value()
+        audio.max_brightness = self.audio_max_row.get_value()
+        audio.fps = int(self.audio_fps_row.get_value())
 
         self.settings.save()

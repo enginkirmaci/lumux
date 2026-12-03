@@ -8,6 +8,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Gtk, GLib, Adw, Gdk, Gio
 from lumux.app_context import AppContext
 from lumux.mode_manager import Mode
+from lumux.audio_analysis import INTENSITIES
 from lumux.utils.rgb_xy_converter import xy_to_rgb, rgb_to_xy
 from lumux.gui.settings_dialog import SettingsDialog
 from lumux.gui.zone_preview_widget import ZonePreviewWidget
@@ -27,6 +28,7 @@ class MainWindow(Adw.ApplicationWindow):
         super().__init__(application=app)
         self.app_context = app_context
         self.sync_controller = app_context.sync_controller
+        self.audio_controller = app_context.audio_controller
         self.mode_manager = app_context.mode_manager
         self.settings = app_context.settings
         self.bridge_connected = False
@@ -316,6 +318,13 @@ class MainWindow(Adw.ApplicationWindow):
         self.video_mode_btn.connect("toggled", self._on_video_mode_toggled)
         self.mode_box.append(self.video_mode_btn)
 
+        self.audio_mode_btn = Gtk.ToggleButton()
+        self.audio_mode_btn.set_label("Audio Mode")
+        self.audio_mode_btn.set_size_request(120, 40)
+        self.audio_mode_btn.set_group(self.video_mode_btn)
+        self.audio_mode_btn.connect("toggled", self._on_audio_mode_toggled)
+        self.mode_box.append(self.audio_mode_btn)
+
         self.reading_mode_btn = Gtk.ToggleButton()
         self.reading_mode_btn.set_label("Reading Mode")
         self.reading_mode_btn.set_size_request(120, 40)
@@ -370,6 +379,35 @@ class MainWindow(Adw.ApplicationWindow):
         self.sync_button.set_halign(Gtk.Align.CENTER)
         self.sync_button.set_size_request(200, 48)
         self.video_controls.append(self.sync_button)
+
+        # Audio mode controls: intensity selector (shown only in Audio Mode)
+        self.audio_controls = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=8
+        )
+        self.audio_controls.set_halign(Gtk.Align.CENTER)
+        intensity_label = Gtk.Label(label="Intensity")
+        intensity_label.add_css_class("reading-label")
+        self.audio_controls.append(intensity_label)
+
+        intensity_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        intensity_box.add_css_class("linked")
+        self._intensity_buttons = {}
+        first_btn = None
+        for key in INTENSITIES:
+            btn = Gtk.ToggleButton(label=key.capitalize())
+            btn.set_size_request(110, 36)
+            if first_btn is None:
+                first_btn = btn
+            else:
+                btn.set_group(first_btn)
+            btn.set_active(self.settings.audio.intensity == key)
+            btn.connect("toggled", self._on_intensity_toggled, key)
+            intensity_box.append(btn)
+            self._intensity_buttons[key] = btn
+        self.audio_controls.append(intensity_box)
+        self.audio_controls.set_visible(False)
+
+        control_box.append(self.audio_controls)
         control_box.append(self.video_controls)
 
         # Reading mode controls container
@@ -547,6 +585,18 @@ class MainWindow(Adw.ApplicationWindow):
         if button.get_active():
             self._switch_to_video_mode()
 
+    def _on_intensity_toggled(self, button, key: str):
+        """Change audio intensity (calm / medium / aggressive); applies live."""
+        if not button.get_active() or self.settings.audio.intensity == key:
+            return
+        self.settings.audio.intensity = key
+        self.settings.save()
+
+    def _on_audio_mode_toggled(self, button):
+        """Handle audio mode button toggle."""
+        if button.get_active():
+            self._switch_to_audio_mode()
+
     def _on_reading_mode_toggled(self, button):
         """Handle reading mode button toggle."""
         if button.get_active():
@@ -555,14 +605,25 @@ class MainWindow(Adw.ApplicationWindow):
     def _switch_to_video_mode(self):
         """Switch UI to video mode."""
         self.video_controls.set_visible(True)
+        self.audio_controls.set_visible(False)
         self.reading_controls.set_visible(False)
         self.preview_group.set_visible(self.settings.zones.show_preview)
+        self.stats_box.set_visible(True)
+        self._apply_window_size()
+
+    def _switch_to_audio_mode(self):
+        """Switch UI to audio mode (same Start/Stop button, no screen preview)."""
+        self.video_controls.set_visible(True)
+        self.audio_controls.set_visible(True)
+        self.reading_controls.set_visible(False)
+        self.preview_group.set_visible(False)
         self.stats_box.set_visible(True)
         self._apply_window_size()
 
     def _switch_to_reading_mode(self):
         """Switch UI to reading mode."""
         self.video_controls.set_visible(False)
+        self.audio_controls.set_visible(False)
         self.reading_controls.set_visible(True)
         self.preview_group.set_visible(False)  # No preview in reading mode
         self.stats_box.set_visible(False)
@@ -578,6 +639,14 @@ class MainWindow(Adw.ApplicationWindow):
             self.status_subtitle.set_text("Syncing screen colors to lights")
             self._update_status_card("syncing")
             self._switch_to_video_mode()
+        elif mode == Mode.AUDIO:
+            self.audio_mode_btn.set_active(True)
+            self.status_label.set_text("Audio Mode")
+            self.status_subtitle.set_text("Syncing music to lights")
+            self._update_status_card("syncing")
+            self._update_sync_button_state(True)
+            self.sync_button.set_sensitive(True)
+            self._switch_to_audio_mode()
         elif mode == Mode.READING:
             self.reading_mode_btn.set_active(True)
             self.status_label.set_text("Reading Mode")
@@ -592,7 +661,10 @@ class MainWindow(Adw.ApplicationWindow):
             self.status_label.set_text("Ready")
             self.status_subtitle.set_text("Select a mode to begin")
             self._update_status_card("connected")
-            self._switch_to_video_mode()
+            if self.audio_mode_btn.get_active():
+                self._switch_to_audio_mode()
+            else:
+                self._switch_to_video_mode()
 
     def _on_color_changed(self, button, param):
         """Handle color picker change - auto-apply."""
@@ -677,10 +749,20 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _on_sync_toggle(self, button):
         """Toggle sync on/off."""
-        if self.sync_controller.is_running():
+        if self._active_controller() is not None:
             self._on_stop_clicked(button)
+        elif self.audio_mode_btn.get_active():
+            self._on_start_audio_clicked(button)
         else:
             self._on_start_clicked(button)
+
+    def _active_controller(self):
+        """Return the running sync controller (video or audio), if any."""
+        if self.sync_controller.is_running():
+            return self.sync_controller
+        if self.audio_controller.is_running():
+            return self.audio_controller
+        return None
 
     def _check_bridge_connection(self):
         """Check if bridge is connected and update UI accordingly."""
@@ -710,6 +792,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.sync_button.set_sensitive(True)
             self.stats_box.set_visible(True)
             self.video_mode_btn.set_sensitive(True)
+            self.audio_mode_btn.set_sensitive(True)
             self.reading_mode_btn.set_sensitive(True)
         else:
             if not status.configured:
@@ -724,6 +807,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.sync_button.set_sensitive(False)
             self.stats_box.set_visible(False)
             self.video_mode_btn.set_sensitive(False)
+            self.audio_mode_btn.set_sensitive(False)
             self.reading_mode_btn.set_sensitive(False)
 
         # Show the settings button when either disconnected or not configured
@@ -737,6 +821,8 @@ class MainWindow(Adw.ApplicationWindow):
         """Set default and attempt runtime resize according to current mode."""
         if self._current_mode == Mode.READING or self.reading_mode_btn.get_active():
             self.set_default_size(*self._reading_mode_size)
+        elif self.audio_mode_btn.get_active():
+            self.set_default_size(*self._compact_size)
         elif getattr(self.settings.zones, "show_preview", True):
             self.set_default_size(*self._preview_size)
         else:
@@ -746,19 +832,25 @@ class MainWindow(Adw.ApplicationWindow):
         """Check for status updates from sync thread."""
         # Drain the queue to get the latest status
         last_status = None
-        while True:
-            status = self.sync_controller.get_status()
-            if status is None:
-                break
-            last_status = status
+        for controller in (self.sync_controller, self.audio_controller):
+            while True:
+                status = controller.get_status()
+                if status is None:
+                    break
+                last_status = status
 
         if last_status:
             status_type, message = last_status[:2]
 
             if status_type == "status":
                 if message == "syncing":
-                    self.status_label.set_text("Syncing")
-                    self.status_subtitle.set_text("Entertainment streaming active")
+                    audio = self.audio_controller.is_running()
+                    self.status_label.set_text("Audio Mode" if audio else "Syncing")
+                    self.status_subtitle.set_text(
+                        "Syncing music to lights"
+                        if audio
+                        else "Entertainment streaming active"
+                    )
                     self._update_status_card("syncing")
                     zone_colors = last_status[2]
                     if zone_colors and getattr(
@@ -768,7 +860,7 @@ class MainWindow(Adw.ApplicationWindow):
                             self.zone_preview.update_colors(zone_colors)
                         except Exception:
                             pass
-                elif message == "stopped":
+                elif message == "stopped" and self._active_controller() is None:
                     self.status_label.set_text("Stopped")
                     self.status_subtitle.set_text("Ready to sync")
                     self._update_status_card("connected")
@@ -783,7 +875,8 @@ class MainWindow(Adw.ApplicationWindow):
                 self._update_sync_button_state(False)
                 self.sync_button.set_sensitive(True)
 
-        stats = self.sync_controller.get_stats()
+        controller = self._active_controller() or self.sync_controller
+        stats = controller.get_stats()
         if stats:
             self.fps_value.set_text(f"{stats['fps']:.1f}")
 
@@ -811,9 +904,32 @@ class MainWindow(Adw.ApplicationWindow):
             self.status_subtitle.set_text("Check entertainment zone settings")
             self._update_status_card("disconnected")
 
+    def _on_start_audio_clicked(self, button):
+        """Start audio sync."""
+        if not self.bridge_connected:
+            self.status_label.set_text("Cannot Start")
+            self.status_subtitle.set_text("Bridge not connected")
+            return
+
+        if self.mode_manager.switch_to_audio():
+            self._update_sync_button_state(True)
+            self.sync_button.set_sensitive(True)
+            self.status_label.set_text("Audio Mode")
+            self.status_subtitle.set_text("Syncing music to lights")
+            self._update_status_card("syncing")
+            if self._should_minimize_to_tray():
+                self.hide()
+        else:
+            self.status_label.set_text("Audio Sync Failed")
+            self.status_subtitle.set_text(
+                "Check the entertainment zone and that audio is available"
+            )
+            self._update_status_card("disconnected")
+
     def _on_stop_clicked(self, button):
-        """Stop video sync."""
-        if not self.sync_controller.is_running():
+        """Stop video or audio sync."""
+        controller = self._active_controller()
+        if controller is None:
             return
 
         # Check if auto-activate reading mode is enabled
@@ -823,7 +939,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         if auto_activate:
             # Just stop sync - the callback will auto-activate reading mode
-            self.sync_controller.stop()
+            controller.stop()
             # UI will be updated via mode change callback
         else:
             # Turn off everything

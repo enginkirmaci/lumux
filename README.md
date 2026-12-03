@@ -9,6 +9,7 @@ Real-time ambient lighting synchronization for Philips Hue lights on Linux (Wayl
 ## Features
 
 - Real-time screen capture and color synchronization
+- Audio sync: lights react to the music playing on your computer (bass, mids, treble, stereo and beats)
 - Ambilight-style edge zone layout
 - GTK4 + libadwaita native interface
 - Configurable resolution scale and FPS for performance tuning

@@ -9,6 +9,7 @@ from lumux.capture import ScreenCapture
 from lumux.colors import ColorAnalyzer
 from lumux.entertainment import EntertainmentStream
 from lumux.sync import SyncController
+from lumux.audio_sync import AudioSyncController
 from lumux.zones import ZoneProcessor
 from lumux.mode_manager import ModeManager
 from lumux.utils.logging import timed_print
@@ -61,16 +62,25 @@ class AppContext:
             entertainment_stream=self.entertainment_stream,
         )
 
+        self.audio_controller = AudioSyncController(
+            settings=settings.audio,
+            entertainment_stream=self.entertainment_stream,
+        )
+
         self.mode_manager = ModeManager(
             bridge=self.bridge,
             sync_controller=self.sync_controller,
             entertainment_stream=self.entertainment_stream,
             reading_mode=settings.reading_mode,
             entertainment_config_id=settings.hue.entertainment_config_id,
+            audio_controller=self.audio_controller,
         )
 
         self.sync_controller.set_on_stop_callback(
             self.mode_manager.on_video_sync_stopped
+        )
+        self.audio_controller.set_on_stop_callback(
+            self.mode_manager.on_audio_sync_stopped
         )
 
         self._settings_lock = threading.Lock()
@@ -149,6 +159,9 @@ class AppContext:
                         entertainment_config_id=hue.entertainment_config_id,
                     )
                     self.sync_controller.entertainment_stream = (
+                        self.entertainment_stream
+                    )
+                    self.audio_controller.entertainment_stream = (
                         self.entertainment_stream
                     )
 

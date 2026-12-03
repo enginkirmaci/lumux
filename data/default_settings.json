@@ -40,5 +40,16 @@
     "auto_activate": true,
     "auto_activate_on_startup": false,
     "light_ids": []
+  },
+  "audio": {
+    "intensity": "medium",
+    "sensitivity": 1.0,
+    "palette": "spectrum",
+    "color_speed": 1.0,
+    "smoothing": 0.4,
+    "min_brightness": 0.08,
+    "max_brightness": 1.0,
+    "fps": 40,
+    "device": ""
   }
 }

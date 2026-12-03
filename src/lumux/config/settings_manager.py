@@ -78,6 +78,19 @@ class ReadingModeSettings:
 
 
 @dataclass
+class AudioSettings:
+    intensity: str = "medium"  # calm | medium | aggressive
+    sensitivity: float = 1.0  # Scales how strongly lights react (0.2 - 3.0)
+    palette: str = "spectrum"  # spectrum | fire | ocean | neon
+    color_speed: float = 1.0  # How fast colours drift / jump on beats (0 - 3)
+    smoothing: float = 0.4  # Higher = lights fade out more slowly (0.1 - 1.0)
+    min_brightness: float = 0.08  # Brightness floor in silence (0 - 0.5)
+    max_brightness: float = 1.0  # Brightness ceiling (0.1 - 1.0)
+    fps: int = 40  # Update rate (10 - 60)
+    device: str = ""  # Pulse/PipeWire monitor source; empty = auto-detect
+
+
+@dataclass
 class Settings:
     hue: HueSettings = field(default_factory=HueSettings)
     capture: CaptureSettings = field(default_factory=CaptureSettings)
@@ -86,6 +99,7 @@ class Settings:
     ui: UISettings = field(default_factory=UISettings)
     black_bar: BlackBarSettings = field(default_factory=BlackBarSettings)
     reading_mode: ReadingModeSettings = field(default_factory=ReadingModeSettings)
+    audio: AudioSettings = field(default_factory=AudioSettings)
 
 
 class SettingsManager:
@@ -150,6 +164,10 @@ class SettingsManager:
     def reading_mode(self) -> ReadingModeSettings:
         return self._settings.reading_mode
 
+    @property
+    def audio(self) -> AudioSettings:
+        return self._settings.audio
+
     def get_zone_mapping(self) -> ZoneMapping:
         """Return a ZoneMapping instance stored in the config directory.
 
@@ -187,6 +205,8 @@ class SettingsManager:
                 ):
                     reading_data["light_ids"] = []
                 self._settings.reading_mode = ReadingModeSettings(**reading_data)
+                # Audio sync settings (optional)
+                self._settings.audio = AudioSettings(**data.get("audio", {}))
             except (json.JSONDecodeError, TypeError) as e:
                 timed_print(f"Error loading settings: {e}")
                 self._validate_settings()
@@ -207,6 +227,7 @@ class SettingsManager:
             "ui": asdict(self._settings.ui),
             "black_bar": asdict(self._settings.black_bar),
             "reading_mode": asdict(self._settings.reading_mode),
+            "audio": asdict(self._settings.audio),
         }
 
         with open(self._settings_file, "w") as f:
@@ -279,6 +300,22 @@ class SettingsManager:
         )
         if not isinstance(self._settings.reading_mode.light_ids, list):
             self._settings.reading_mode.light_ids = []
+
+        self._validate_audio()
+
+    def _validate_audio(self):
+        a = self._settings.audio
+        if a.intensity not in ("calm", "medium", "aggressive"):
+            a.intensity = "medium"
+        a.sensitivity = max(0.2, min(3.0, float(a.sensitivity)))
+        if a.palette not in ("spectrum", "fire", "ocean", "neon"):
+            a.palette = "spectrum"
+        a.color_speed = max(0.0, min(3.0, float(a.color_speed)))
+        a.smoothing = max(0.1, min(1.0, float(a.smoothing)))
+        a.min_brightness = max(0.0, min(0.5, float(a.min_brightness)))
+        a.max_brightness = max(0.1, min(1.0, float(a.max_brightness)))
+        a.fps = max(10, min(60, int(a.fps)))
+        a.device = str(a.device or "")
 
     def _ensure_config_dir(self):
         """Ensure config directory exists."""

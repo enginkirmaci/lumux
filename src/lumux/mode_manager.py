@@ -30,6 +30,7 @@ class Mode(Enum):
     """Available lighting modes."""
     OFF = auto()
     VIDEO = auto()
+    AUDIO = auto()
     READING = auto()
 
 
@@ -44,9 +45,11 @@ class ModeManager:
                  sync_controller: SyncController,
                  entertainment_stream: Optional[EntertainmentStream],
                  reading_mode: ReadingModeSettings = None,
-                 entertainment_config_id: str = ""):
+                 entertainment_config_id: str = "",
+                 audio_controller=None):
         self.bridge = bridge
         self.sync_controller = sync_controller
+        self.audio_controller = audio_controller
         self.entertainment_stream = entertainment_stream
         self.reading_settings = reading_mode
         self._entertainment_config_id = entertainment_config_id
@@ -96,6 +99,8 @@ class ModeManager:
             # Don't turn off lights - leave them for smooth transition
             self._reading_controller.deactivate(turn_off=False)
         
+        self._stop_audio_quietly()
+
         # Step 2: Stop sync if running (shouldn't happen but safety check)
         if self.sync_controller.is_running():
             timed_print("ModeManager: Stopping existing sync")
@@ -130,6 +135,64 @@ class ModeManager:
         timed_print("ModeManager: Now in VIDEO mode")
         return True
     
+    def _stop_audio_quietly(self):
+        """Stop audio sync without triggering the auto-reading-mode callback."""
+        if self.audio_controller and self.audio_controller.is_running():
+            timed_print("ModeManager: Stopping audio sync")
+            self.current_mode = Mode.OFF  # so the stop callback does nothing
+            self.audio_controller.stop()
+
+    def _ensure_entertainment_connected(self) -> bool:
+        if not self.entertainment_stream:
+            timed_print("ModeManager: No entertainment stream configured")
+            return False
+        if self.entertainment_stream.is_connected():
+            return True
+        if not self.bridge.activate_entertainment_streaming(
+            self.entertainment_stream.entertainment_config_id
+        ):
+            timed_print("ModeManager: Failed to activate entertainment streaming")
+            return False
+        if not self.entertainment_stream.connect(self.bridge):
+            timed_print("ModeManager: Failed to connect DTLS")
+            self.bridge.deactivate_entertainment_streaming(
+                self.entertainment_stream.entertainment_config_id
+            )
+            return False
+        return True
+
+    def switch_to_audio(self) -> bool:
+        """Switch to audio sync mode (lights follow the music).
+
+        Uses the same DTLS entertainment stream as video mode, so video sync
+        and reading mode are stopped first.
+        """
+        timed_print("ModeManager: Switching to AUDIO mode")
+        if not self.audio_controller:
+            return False
+
+        if self.current_mode == Mode.READING and self._reading_controller:
+            self._reading_controller.deactivate(turn_off=False)
+
+        if self.sync_controller.is_running():
+            timed_print("ModeManager: Stopping video sync")
+            self.current_mode = Mode.OFF  # so the stop callback does nothing
+            self.sync_controller.stop()
+        self._stop_audio_quietly()
+
+        if not self._ensure_entertainment_connected():
+            self.current_mode = Mode.OFF
+            return False
+
+        if not self.audio_controller.start():
+            self.current_mode = Mode.OFF
+            return False
+
+        self.current_mode = Mode.AUDIO
+        self._notify_mode_changed()
+        timed_print("ModeManager: Now in AUDIO mode")
+        return True
+
     def switch_to_reading(self, 
                          xy: Optional[Tuple[float, float]] = None,
                          brightness: Optional[int] = None,
@@ -163,7 +226,11 @@ class ModeManager:
         if brightness is None and self.reading_settings:
             brightness = self.reading_settings.brightness
         
-        # Step 1: Stop video sync if running
+        # Step 1: Stop video / audio sync if running
+        if self.audio_controller and self.audio_controller.is_running():
+            timed_print("ModeManager: Stopping audio sync")
+            self.current_mode = Mode.OFF  # so the stop callback does nothing
+            self.audio_controller.stop()
         if self.sync_controller.is_running():
             timed_print("ModeManager: Stopping video sync")
             self.sync_controller.stop()
@@ -242,13 +309,15 @@ class ModeManager:
             timed_print("ModeManager: Cancelling pending reading mode activation")
             self._reading_activation_pending = False
         
-        # Stop video sync (this may trigger auto-activation callback)
+        # Stop video / audio sync (this may trigger auto-activation callback)
         if self.sync_controller.is_running():
             self.sync_controller.stop()
+        if self.audio_controller and self.audio_controller.is_running():
+            self.audio_controller.stop()
         
         # Check if auto-activation already switched us to reading mode
         # In that case, don't turn off - let reading mode stay active
-        if mode_before == Mode.VIDEO and self.current_mode == Mode.READING:
+        if mode_before in (Mode.VIDEO, Mode.AUDIO) and self.current_mode == Mode.READING:
             timed_print("ModeManager: Auto-activated reading mode, staying in READING mode")
             return True
         
@@ -269,6 +338,14 @@ class ModeManager:
         """Check if video mode is currently active."""
         return self.current_mode == Mode.VIDEO and self.sync_controller.is_running()
     
+    def is_audio_active(self) -> bool:
+        """Check if audio sync mode is currently active."""
+        return (
+            self.current_mode == Mode.AUDIO
+            and self.audio_controller is not None
+            and self.audio_controller.is_running()
+        )
+
     def is_reading_active(self) -> bool:
         """Check if reading mode is currently active."""
         return self.current_mode == Mode.READING and (
@@ -280,22 +357,27 @@ class ModeManager:
         return self.current_mode
     
     def on_video_sync_stopped(self) -> bool:
-        """Called when video sync stops (e.g., user clicked Stop).
-        
-        If auto_activate is enabled, automatically switch to reading mode.
-        
+        """Called when video sync stops (e.g., user clicked Stop)."""
+        return self._on_sync_stopped(Mode.VIDEO)
+
+    def on_audio_sync_stopped(self) -> bool:
+        """Called when audio sync stops (e.g., user clicked Stop)."""
+        return self._on_sync_stopped(Mode.AUDIO)
+
+    def _on_sync_stopped(self, expected_mode: Mode) -> bool:
+        """If auto_activate is enabled, switch to reading mode after a stop.
+
         Returns:
             True if auto-switched to reading mode
         """
-        if self.current_mode != Mode.VIDEO:
+        if self.current_mode != expected_mode:
             return False
-        
+
         self.current_mode = Mode.OFF  # Temporary state
-        
-        # Check if we should auto-activate reading mode
+
         if self.reading_settings and self.reading_settings.auto_activate:
-            timed_print("ModeManager: Video stopped, auto-activating reading mode")
+            timed_print("ModeManager: Sync stopped, auto-activating reading mode")
             return self.switch_to_reading()
-        
+
         self._notify_mode_changed()
         return False
